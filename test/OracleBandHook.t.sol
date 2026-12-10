@@ -12,6 +12,7 @@ import {ForgeTest} from "./utils/ForgeTest.sol";
 import {OracleBandHook} from "src/hooks/OracleBandHook.sol";
 import {PoolConfigurable} from "src/base/PoolConfigurable.sol";
 import {IPriceOracle} from "src/interfaces/IPriceOracle.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /// @dev A price source under the test's direct control, so the band can be exercised from both sides.
 contract SettableOracle is IPriceOracle {
@@ -186,6 +187,66 @@ contract OracleBandHookTest is ForgeTest {
         modifyLiquidityRouter.modifyLiquidity(
             poolKey, ModifyLiquidityParams(-12000, 12000, -5e18, bytes32(0)), ZERO_BYTES
         );
+    }
+
+    /// @dev The reference `sqrtPriceX96` that puts the pool (at 1:1) exactly `bpsTimesTen / 10` basis points above it.
+    function _referenceBelowByTenthsOfABip(uint256 bpsTimesTen) internal pure returns (uint160) {
+        // poolPrice / referencePrice = 1 + d, so sqrtReference = sqrtPool / sqrt(1 + d).
+        uint256 sqrtOnePlusD = Math.sqrt((100_000 + bpsTimesTen) * 1e31); // sqrt((1 + d) * 1e36), a 1e18 fixed point
+        return uint160(uint256(SQRT_PRICE_1_1) * 1e18 / sqrtOnePlusD);
+    }
+
+    /// @dev The band is "rejected when deviation > maxDeviationBps". A pool 200.5 bps from its reference is outside
+    /// a 200 bps band, and must not be reported inside it or traded from.
+    function test_halfABipOutsideTheBandIsOutside() public {
+        oracle.set(_referenceBelowByTenthsOfABip(2005));
+        (, bool withinBand) = hook.deviation(poolId);
+        assertFalse(withinBand, "200.5 bps reported inside a 200 bps band");
+
+        vm.expectRevert();
+        swap(poolKey, false, -1e14, ZERO_BYTES);
+    }
+
+    function test_halfABipInsideTheBandIsInside() public {
+        oracle.set(_referenceBelowByTenthsOfABip(1995));
+        (uint256 deviationBps, bool withinBand) = hook.deviation(poolId);
+        assertTrue(withinBand, "199.5 bps reported outside a 200 bps band");
+        assertLe(deviationBps, MAX_DEVIATION_BPS);
+        swap(poolKey, true, -1e12, ZERO_BYTES);
+    }
+
+    /// @dev `withinBand` against an exact integer statement of the rule: the pool is inside exactly when
+    /// `R^2 * (1 - max) <= P^2 <= R^2 * (1 + max)`. Safety is exact: a price outside that is never reported inside.
+    /// Rounding leans toward refusal, so a price inside may be refused only when it sits within one part in 1e13 of
+    /// an edge (a millionth of a millionth of a bip at this band). The reference is drawn from a two-bip window
+    /// around either edge, where rounding decides the answer, or from anywhere within a factor of two. Prices stay
+    /// under 2^100, so every product below is exact in a uint256.
+    function testFuzz_withinBandMatchesTheExactRule(uint256 refPrice, uint8 where) public {
+        uint256 pool = uint256(SQRT_PRICE_1_1);
+        where = where % 3;
+        if (where == 2) {
+            refPrice = bound(refPrice, pool / 2, pool * 2);
+        } else {
+            // Edge of the band: P^2 / R^2 = 1 +/- max, so R = P / sqrt(1 +/- max).
+            uint256 onePlusOrMinus = where == 0 ? 10_000 + MAX_DEVIATION_BPS : 10_000 - MAX_DEVIATION_BPS;
+            uint256 edge = pool * 1e18 / Math.sqrt(onePlusOrMinus * 1e32);
+            uint256 window = edge / 10_000;
+            refPrice = bound(refPrice, edge - window, edge + window);
+        }
+        oracle.set(uint160(refPrice));
+
+        uint256 p2 = pool * pool * 10_000;
+        uint256 r2 = refPrice * refPrice;
+        bool exactlyInside = p2 <= r2 * (10_000 + MAX_DEVIATION_BPS) && p2 >= r2 * (10_000 - MAX_DEVIATION_BPS);
+
+        (uint256 deviationBps, bool withinBand) = hook.deviation(poolId);
+        if (!exactlyInside) assertFalse(withinBand, "a price outside the band was reported inside it");
+        if (exactlyInside && !withinBand) {
+            bool atUpperEdge = p2 * 1e13 >= r2 * (10_000 + MAX_DEVIATION_BPS) * (1e13 - 1);
+            bool atLowerEdge = p2 * 1e13 <= r2 * (10_000 - MAX_DEVIATION_BPS) * (1e13 + 1);
+            assertTrue(atUpperEdge || atLowerEdge, "a price clearly inside the band was refused");
+        }
+        assertEq(deviationBps <= MAX_DEVIATION_BPS, withinBand, "reported bps disagrees with withinBand");
     }
 
     function testFuzz_deviationIsSymmetricAroundTheReference(uint96 factor) public {

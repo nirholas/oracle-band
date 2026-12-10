@@ -79,7 +79,7 @@ hook.configure(
 poolManager.initialize(key, startingSqrtPriceX96);
 ```
 
-`deviation(id)` returns the pool's current distance from its reference in basis points and whether it is inside the band. It reverts when the reference is stale, as a swap would.
+`deviation(id)` returns the pool's current distance from its reference in basis points, rounded up, and whether it is inside the band. Rounding always leans toward a larger deviation, so a price outside the band is never reported or traded as inside it. It reverts when the reference is stale, as a swap would.
 
 ### Parameters
 

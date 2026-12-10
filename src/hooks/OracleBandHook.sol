@@ -186,6 +186,11 @@ contract OracleBandHook is ForgeHook, PoolConfigurable {
      * Both inputs are square roots of the price, so the ratio is squared before the deviation is taken. Doing it the
      * other way, comparing the square roots directly, understates a real deviation by roughly half and gets worse the
      * further the pool has moved, which is precisely when the answer matters.
+     *
+     * Every rounding step leans toward a larger deviation, so a price outside the band is never reported inside it:
+     * the ratio rounds up when the pool is above the reference and down when it is below, and the basis points round
+     * up. With an integer `maxDeviationBps`, `ceil(d) <= max` holds exactly when `d <= max`, so the rule is applied
+     * at full precision. Truncating to whole basis points instead let a pool sit up to one bip outside its band.
      */
     function _deviationBps(Config memory cfg, uint160 poolPrice) private view returns (uint256) {
         (uint160 referencePrice, uint256 updatedAt) = cfg.oracle.sqrtPriceX96();
@@ -194,11 +199,16 @@ contract OracleBandHook is ForgeHook, PoolConfigurable {
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp > updatedAt + cfg.maxStaleness) revert ReferenceStale(updatedAt, cfg.maxStaleness);
 
-        uint256 sqrtRatio = FullMath.mulDiv(poolPrice, ONE, referencePrice);
-        uint256 priceRatio = FullMath.mulDiv(sqrtRatio, sqrtRatio, ONE);
-        uint256 gap = priceRatio > ONE ? priceRatio - ONE : ONE - priceRatio;
+        uint256 gap;
+        if (poolPrice >= referencePrice) {
+            uint256 sqrtRatio = FullMath.mulDivRoundingUp(poolPrice, ONE, referencePrice);
+            gap = FullMath.mulDivRoundingUp(sqrtRatio, sqrtRatio, ONE) - ONE;
+        } else {
+            uint256 sqrtRatio = FullMath.mulDiv(poolPrice, ONE, referencePrice);
+            gap = ONE - FullMath.mulDiv(sqrtRatio, sqrtRatio, ONE);
+        }
 
-        return FullMath.mulDiv(gap, 10_000, ONE);
+        return FullMath.mulDivRoundingUp(gap, 10_000, ONE);
     }
 
     function _manager() internal view override returns (IPoolManager) {
