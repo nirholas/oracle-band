@@ -2,7 +2,7 @@
   "name": "oracle-band",
   "version": "1.0.0",
   "private": true,
-  "description": "Refuses to let a pool settle at a price the wider market does not recognise.",
+  "description": "A Uniswap v4 hook that rejects swaps that start or end with the pool price outside a basis-point band around an oracle reference price, and halts swapping when the reference is stale.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -13,13 +13,15 @@
     "uniswap",
     "uniswap-v4",
     "uniswap-hooks",
+    "uniswap-v4-hooks",
+    "solidity",
+    "foundry",
     "defi",
     "amm",
-    "solidity",
-    "risk",
     "oracle",
+    "price-oracle",
     "manipulation-resistance",
-    "no-admin"
+    "risk"
   ],
   "scripts": {
     "build": "node web/build.mjs",

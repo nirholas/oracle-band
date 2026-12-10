@@ -1,12 +1,13 @@
 # oracle-band
 
-> Refuses to let a pool settle at a price the wider market does not recognise.
+> OracleBand is a Uniswap v4 hook that rejects any swap that starts or ends with the pool price further than a set number of basis points from a reference price supplied by an oracle contract, and halts swapping when that reference is stale.
 
 oracle-band is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/oracle-band/blob/HEAD/README.md): install, usage and reference
+- [FAQ](https://github.com/nirholas/oracle-band/blob/HEAD/README.md#faq)
 - [How it works](https://github.com/nirholas/oracle-band/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/oracle-band/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/oracle-band/blob/HEAD/README.md#where-it-does-not-help)

@@ -1,18 +1,36 @@
 # OracleBand
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/oracle-band?style=flat&logo=github)](https://github.com/nirholas/oracle-band/stargazers) [![License](https://img.shields.io/github/license/nirholas/oracle-band?style=flat)](https://github.com/nirholas/oracle-band/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/oracle-band?style=flat)](https://github.com/nirholas/oracle-band/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/oracle-band/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/oracle-band/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
+OracleBand is a Uniswap v4 hook that rejects any swap that starts or ends with the pool price further than a set number of basis points from a reference price supplied by an oracle contract, and halts swapping when that reference is stale.
 
-
-**Refuses to let a pool settle at a price the wider market does not recognise.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+**Unaudited.** No third party has reviewed this code. This repository publishes no deployed address: the deterministic addresses in `hook.json` have no code at them, so you mine a salt and deploy your own copy.
 
 - **Site:** https://oracle-band.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/OracleBandHook.sol`](src/hooks/OracleBandHook.sol)
 - **Licence:** Apache-2.0
+
+## What it does
+
+| | |
+| --- | --- |
+| Callbacks | `afterInitialize`, `beforeSwap`, `afterSwap` (3 of 14) |
+| Address mask | `0x10c0` (`AFTER_INITIALIZE` 1<<12, `BEFORE_SWAP` 1<<7, `AFTER_SWAP` 1<<6) |
+| Check | `deviation = abs(poolPrice / referencePrice - 1)` in basis points, computed on the squared `sqrtPriceX96` values. A swap is rejected with `OutsideBand` when it is above `maxDeviationBps`, before the swap and again after it. |
+| Reference | One `IPriceOracle` contract per pool, returning `sqrtPriceX96` and the time it was published. Older than `maxStaleness` seconds and swapping halts with `ReferenceStale`. |
+| Fee | Untouched. It sets no fee and takes none. No return-delta flag is set. |
+| Funds | None held. Liquidity operations are not hooked, so providers can always add and withdraw. |
+| Pools served | Any number. Each pool key is configured separately with its own oracle and limits. |
+| Admin | None. No owner, no pause, no upgrade path. |
+
+## What it does not do
+
+- It does not ship an oracle. The repository holds the `IPriceOracle` interface only (and a settable oracle in the tests), so you supply a contract that returns the pool's `sqrt(token1/token0) * 2**96`.
+- It does not judge the reference. Only its age is checked, so a wrong or manipulated oracle sets the band.
+- It does not let a swap through to bring the pool back into line. While the pool is outside the band, `beforeSwap` rejects every swap, including one that would move the price toward the reference. Swapping resumes only when the reference moves back within the band of the pool price.
+- It does not trade blind when the feed fails: a stale reference halts swapping, and an oracle that reverts makes the swap revert.
+- It does not restrict liquidity operations, charge fees or change the swap amounts.
+- It does not allow the oracle or the limits to change once the pool exists.
+- It does not accept a pool whose opening price is already outside the band.
 
 ## How it works
 
@@ -38,29 +56,34 @@ The pool inherits the oracle's liveness. If the feed stops, swapping stops, and 
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+The constructor takes one argument, the chain's Uniswap v4 `PoolManager`. The address must carry the `0x10c0` permission bits, so it is deployed with a mined CREATE2 salt (`script/Deploy.s.sol` mines it and resolves the `PoolManager` from the chain id).
+
+Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Call `configure` for a pool key whose pool does not exist yet, then initialize. Once the pool exists the terms are final. Until then anyone can call `configure` again for the same key and replace them (including the oracle), so configure and initialize in one transaction (or read `configOf` right before you initialize). The starting price you pass to `initialize` must already be inside the band, with a fresh reference.
 
 ```solidity
+OracleBandHook hook = new OracleBandHook{salt: salt}(poolManager);
+
 hook.configure(
     key,
     OracleBandHook.Config({
-        oracle: /* address */ 0,
-        maxDeviationBps: /* uint32 */ 0,
-        maxStaleness: /* uint32 */ 0
+        oracle: IPriceOracle(oracleAddress),
+        maxDeviationBps: 200,    // reject prices more than 2% from the reference
+        maxStaleness: 3600       // halt swapping if the reference is over an hour old
     })
 );
 
 poolManager.initialize(key, startingSqrtPriceX96);
 ```
 
+`deviation(id)` returns the pool's current distance from its reference in basis points and whether it is inside the band. It reverts when the reference is stale, as a swap would.
 
 ### Parameters
 
 | Parameter | Type | Units |
 | --- | --- | --- |
-| `oracle` | `address` |  |
-| `maxDeviationBps` | `uint32` | basis points (`10000` = 100%) |
-| `maxStaleness` | `uint32` |  |
+| `oracle` | `IPriceOracle` | contract with `sqrtPriceX96() returns (uint160 price, uint256 updatedAt)`, `sqrt(token1/token0) * 2**96`. Not the zero address |
+| `maxDeviationBps` | `uint32` | basis points (`10000` = 100%). Not zero |
+| `maxStaleness` | `uint32` | seconds the reference may age before swapping halts. Not zero |
 
 ## What it reverts with
 
@@ -104,7 +127,7 @@ forge build
 forge test
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage).
+Solidity 0.8.26, EVM version `cancun` (Uniswap v4 requires transient storage). The tests were run with Foundry 1.10.1.
 
 ## Deploy
 
@@ -120,34 +143,50 @@ Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** The hook extends OpenZeppelin's `BaseHook` from the `uniswap-hooks` library and is tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
 
-## Star History
+## FAQ
 
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/oracle-band&type=Date)](https://www.star-history.com/#nirholas/oracle-band&Date)
+### What is OracleBand?
+
+A Uniswap v4 hook (`OracleBandHook`) that compares the pool price with a reference price from an oracle contract before and after every swap and reverts the swap when the pool is outside a band around that reference.
+
+### How is the deviation measured?
+
+As `|poolPrice / referencePrice - 1|` in basis points. Both prices are `sqrtPriceX96` values, so the ratio is squared (with `FullMath`) before the deviation is taken. Comparing the square roots directly would understate the real deviation by roughly half.
+
+### Why does it check before and after the swap?
+
+The `afterSwap` check stops a swap from leaving the pool outside the band, which is what stops a price walk. The `beforeSwap` check refuses to trade from a price that is already outside it, for example after the reference moved. Because the rule is on the resulting price and not on trade size, splitting a swap into smaller ones does not get around it.
+
+### What happens if the oracle is stale or broken?
+
+Swapping halts. A reference older than `maxStaleness` seconds reverts with `ReferenceStale`, and an oracle call that reverts makes the swap revert. The hook treats a missing answer as a refusal, so the pool inherits the feed's liveness. Set `maxStaleness` from the feed's real publication cadence.
+
+### What happens if the market moves and the pool falls outside the band?
+
+Every swap is rejected, including one that would push the price back toward the reference, until the reference comes back within `maxDeviationBps` of the pool price. Liquidity providers can still withdraw, because liquidity operations are not hooked. Choose the band wide enough for the moves you expect between arbitrage opportunities.
+
+### Which oracle can I use?
+
+Any contract that implements `IPriceOracle`: `sqrtPriceX96()` returning the price as `sqrt(token1/token0) * 2**96` in the pool's own orientation and the timestamp it was published. The repository ships no adapter for a specific feed, so you write or deploy one.
+
+### Can the oracle or the band be changed later?
+
+No. `configure` reverts with `PoolAlreadyInitialized` once the pool exists. Before that it has no one-shot guard, so anyone can call it again for the same key and overwrite the terms, oracle included: configure and initialize in one transaction.
+
+### Which permission bits does it need, and is it deployed or audited?
+
+`afterInitialize`, `beforeSwap` and `afterSwap`: mask `0x10c0`. It is unaudited and this repository lists no live deployment. `forge test` runs 13 tests, and `script/Deploy.s.sol` takes only the `PoolManager` for the current chain.
 
 <!-- three.ws:growth -->
-## Support the project
-
-If oracle-band saves you time, **[star it on GitHub](https://github.com/nirholas/oracle-band)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=oracle-band%3A%20Refuses%20to%20let%20a%20pool%20settle%20at%20a%20price%20the%20wider%20market%20does%20not%20recognise&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Foracle-band) · [Share on Bluesky](https://bsky.app/intent/compose?text=oracle-band%3A%20Refuses%20to%20let%20a%20pool%20settle%20at%20a%20price%20the%20wider%20market%20does%20not%20recognise%20https%3A%2F%2Fgithub.com%2Fnirholas%2Foracle-band) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Foracle-band) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Foracle-band&t=oracle-band%3A%20Refuses%20to%20let%20a%20pool%20settle%20at%20a%20price%20the%20wider%20market%20does%20not%20recognise) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Foracle-band&title=oracle-band%3A%20Refuses%20to%20let%20a%20pool%20settle%20at%20a%20price%20the%20wider%20market%20does%20not%20recognise)
-
-## Built for AI agents too
-
-Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/oracle-band` and it has the context it needs.
-
 ## More from the same author
 
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/oracle-band/issues) or [start a discussion](https://github.com/nirholas/oracle-band/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/oracle-band)](https://github.com/nirholas/oracle-band/graphs/contributors)
 
 <!-- /three.ws:growth -->
 

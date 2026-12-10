@@ -4,7 +4,7 @@ Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and ot
 
 ## What this repository is
 
-Refuses to let a pool settle at a price the wider market does not recognise.
+OracleBand is a Uniswap v4 hook that rejects any swap that starts or ends with the pool price further than a set number of basis points from a reference price supplied by an oracle contract, and halts swapping when that reference is stale.
 
 - Homepage: https://oracle-band.pages.dev
 - Source: https://github.com/nirholas/oracle-band
@@ -13,31 +13,39 @@ Refuses to let a pool settle at a price the wider market does not recognise.
 
 ## Repository layout
 
-- `docs/`
-- `lib/`
-- `script/`
-- `src/`
-- `test/`
-- `web/`
-- `README.md`
-- `LICENSE`
-- `package.json`
-
-Tests live in `test/`. Add or update a test next to the code you change.
+- `src/hooks/OracleBandHook.sol`: the hook (callbacks `afterInitialize`, `beforeSwap`, `afterSwap`; mask `0x10c0`).
+- `src/interfaces/IPriceOracle.sol`: the reference-price interface a pool's oracle must implement. There is no concrete adapter in this repository.
+- `src/base/`: `ForgeHook` (OpenZeppelin `BaseHook` plus metadata), `ForgeMetadata`, `PoolConfigurable` (per-pool `configure`, locked once the pool exists).
+- `src/libraries/Chains.sol`, `src/interfaces/IHookMetadata.sol`: PoolManager address book and the on-chain metadata interface.
+- `test/OracleBandHook.t.sol`: hook tests with a settable test oracle (`test/utils/ForgeTest.sol` is the shared base).
+- `script/Deploy.s.sol`: mines a CREATE2 salt and deploys with the chain's `PoolManager`.
+- `hook.json`: generated manifest that `specURI()` points at. `web/`: the static site (`node web/build.mjs`, output in the gitignored `web/dist`). `docs/`: deploying and integrating notes.
+- `lib/`: git submodules (forge-std, v4-core, v4-periphery, uniswap-hooks, openzeppelin-contracts).
 
 ## Setup
 
 ```bash
-npm install
+git clone --recurse-submodules https://github.com/nirholas/oracle-band
+cd oracle-band
 ```
 
 ## Commands
 
 | Task | Command |
 |---|---|
-| build | `npm run build` |
+| build | `forge build` |
+| test | `forge test` |
+| build the site | `node web/build.mjs` |
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+There is no npm install step: `package.json` only holds metadata and script aliases.
+
+## Rules for this repo
+
+- The hook has no owner and no admin function. Do not add one.
+- `configure` terms are final once the pool exists. Keep that property.
+- Compute the address mask from `getHookPermissions()` (`0x10c0`) and keep `script/Deploy.s.sol` `FLAGS` equal to it.
+- A stale or failing oracle must stop swaps, never allow them.
+- Never claim a deployment: `hook.json` addresses are deterministic and have no code at them.
 
 ## Conventions
 
